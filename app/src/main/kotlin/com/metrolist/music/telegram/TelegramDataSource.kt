@@ -52,6 +52,7 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
     private var flacPatch: TelegramFlacFix.Patch? = null
 
     override fun open(dataSpec: DataSpec): Long {
+        TelegramPlayback.markStarting()
         currentUri = dataSpec.uri
         transferInitializing(dataSpec)
         try {
@@ -210,7 +211,7 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
     }
 
     companion object {
-        private const val CHUNK = 512L * 1024 // small first chunk so a song starts fast
+        private const val CHUNK = 256L * 1024 // small first chunk so a song starts fast
         private const val BIG_CHUNK = 4L * 1024 * 1024 // then bigger reads for smooth playback
         private const val FILL = 256L * 1024 // how much we hand to the player per TDLib read
     }

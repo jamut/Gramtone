@@ -153,8 +153,6 @@ object TelegramCatalog {
 
     fun refresh() {
         val list = query(null)
-        // let the splitter learn which names exist as artists on their own
-        ArtistSplit.learn(list.flatMap { listOf(it.artist, it.albumArtist) }.filter { it.isNotBlank() })
         _tracks.value = list
     }
 
@@ -169,6 +167,27 @@ object TelegramCatalog {
         } finally {
             d.endTransaction()
         }
+    }
+
+    /** Removes the songs of [chatId] that are not in [keep] (they were deleted from Telegram). */
+    fun removeMissing(chatId: Long, keep: Set<String>) {
+        val gone = ArrayList<String>()
+        db.rawQuery("SELECT id FROM $TABLE WHERE chat_id = ?", arrayOf(chatId.toString())).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                if (id !in keep) gone.add(id)
+            }
+        }
+        if (gone.isEmpty()) return
+        val d = db
+        d.beginTransaction()
+        try {
+            for (id in gone) d.delete(TABLE, "id = ?", arrayOf(id))
+            d.setTransactionSuccessful()
+        } finally {
+            d.endTransaction()
+        }
+        refresh()
     }
 
     /** A song that points at a cover file that never got saved goes back to "no cover". */

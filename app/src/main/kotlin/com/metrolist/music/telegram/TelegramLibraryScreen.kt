@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +71,8 @@ import coil3.compose.AsyncImage
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadService
 import com.metrolist.music.LocalDatabase
+import com.metrolist.music.utils.rememberPreference
+import com.metrolist.music.constants.CropAlbumArtKey
 import com.metrolist.music.LocalDownloadUtil
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.playback.ExoDownloadService
@@ -176,11 +179,12 @@ private fun TgChannelPicker(onBack: (() -> Unit)?, onPicked: (Long, String) -> U
 @Composable
 internal fun TgCover(path: String?, size: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(8.dp)
+    val (cropCovers, _) = rememberPreference(CropAlbumArtKey, defaultValue = false)
     if (path != null) {
         AsyncImage(
             model = File(path),
             contentDescription = null,
-            contentScale = ContentScale.Crop,
+            contentScale = if (cropCovers) ContentScale.Crop else ContentScale.Fit,
             modifier = modifier.size(size).clip(shape),
         )
     } else {
@@ -206,6 +210,7 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
     val playCounts by database.playCounts().collectAsState(initial = emptyList())
     val plays = remember(playCounts) { playCounts.associate { it.songId to it.plays } }
     var tab by rememberSaveable { mutableStateOf(0) } // 0 tracks, 1 projects, 2 artists
+    val (cropCovers, _) = rememberPreference(CropAlbumArtKey, defaultValue = false)
     var sortKey by rememberSaveable { mutableStateOf(SORT_ADDED) }
     var openAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     var artistFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -215,6 +220,16 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
     var selected by remember { mutableStateOf(setOf<String>()) }
     var showEdit by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val requestedArtist by VaultNav.openArtist.collectAsState()
+    LaunchedEffect(requestedArtist) {
+        val name = requestedArtist
+        if (name != null) {
+            artistFilter = name
+            tab = 0
+            openAlbum = null
+            VaultNav.openArtist.value = null
+        }
+    }
 
     LaunchedEffect(chatId) {
         TelegramCatalog.init(context)
@@ -274,8 +289,9 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
         else -> "${artists.size} artists"
     }
 
-    val header: @Composable () -> Unit = {
+    val header: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { pad ->
         TgHeader(
+            horizontalPad = pad,
             tab = tab,
             onTab = { tab = it; openAlbum = null },
             sortKey = sortKey,
@@ -320,7 +336,7 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
                 }
             }
             LazyColumn(contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()) {
-                item { header() }
+                item { header(12.dp) }
                 items(list, key = { it.id }) { t ->
                     Row(
                         Modifier.fillMaxWidth().clickable {
@@ -357,13 +373,24 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
                     else -> base.sortedByDescending { a -> a.tracks.maxOf { it.messageId } }
                 }
             }
-            LazyVerticalGrid(columns = GridCells.Adaptive(150.dp), contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { header() }
+            val gridInsets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = gridInsets.calculateTopPadding(),
+                    bottom = gridInsets.calculateBottomPadding(),
+                ),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) { header(0.dp) }
                 gridItems(list, key = { it.key }) { a ->
-                    Column(Modifier.padding(8.dp).clickable { openAlbum = a.key }) {
+                    Column(Modifier.clickable { openAlbum = a.key }) {
                         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
                             if (a.coverPath != null) {
-                                AsyncImage(model = File(a.coverPath), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
+                                AsyncImage(model = File(a.coverPath), contentDescription = null, contentScale = if (cropCovers) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)))
                             } else {
                                 Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
                                     Icon(painterResource(R.drawable.library_music_outlined), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -390,7 +417,7 @@ private fun TgLibrary(chatId: Long, onBack: (() -> Unit)?, onChangeChannel: () -
                 }
             }
             LazyColumn(contentPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues()) {
-                item { header() }
+                item { header(12.dp) }
                 items(list, key = { it.name }) { a ->
                     Row(
                         Modifier.fillMaxWidth().clickable { artistFilter = a.name; tab = 0 }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -432,6 +459,7 @@ private fun TgHeader(
     onSync: () -> Unit,
     onChangeChannel: () -> Unit,
     onStop: () -> Unit,
+    horizontalPad: androidx.compose.ui.unit.Dp,
 ) {
     var sortMenu by remember { mutableStateOf(false) }
     val options = if (tab == 2) {
@@ -441,7 +469,7 @@ private fun TgHeader(
     }
     val active = MaterialTheme.colorScheme.primary
     val idle = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = horizontalPad)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (onBack != null) {
                 FilterChip(
@@ -503,18 +531,19 @@ private fun TgHeader(
                 onValueChange = onQuery,
                 placeholder = { Text("Search your Gramtone Vault") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
             )
         }
         when (sync) {
             is TelegramSync.State.Scanning ->
-                TgSyncRow("Scanning channel... ${sync.found} found", null, onStop, onChangeChannel)
+                TgSyncRow("Loading Scanning Channel.....", "${sync.found} found", null, onStop)
             is TelegramSync.State.Indexing ->
                 TgSyncRow(
-                    "Reading tags and covers ${sync.done}/${sync.total}",
+                    "Reading tags and covers......",
+                    "${sync.done}/${sync.total} finished",
                     if (sync.total == 0) 0f else sync.done / sync.total.toFloat(),
                     onStop,
-                    onChangeChannel,
                 )
             is TelegramSync.State.Failed -> {
                 Text("Sync failed: ${sync.message}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
@@ -525,18 +554,27 @@ private fun TgHeader(
     }
 }
 
+/** Slim status strip above the list: what is happening, how far along, and a small Stop button. */
 @Composable
-private fun TgSyncRow(text: String, progress: Float?, onStop: () -> Unit, onChangeChannel: () -> Unit) {
-    Column(Modifier.fillMaxWidth()) {
+private fun TgSyncRow(title: String, detail: String, progress: Float?, onStop: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            TextButton(onClick = onStop) { Text("Stop") }
-            TextButton(onClick = onChangeChannel) { Text("Change channel") }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.labelMedium)
+                Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedButton(
+                onClick = onStop,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp),
+            ) { Text("Stop", style = MaterialTheme.typography.labelMedium) }
         }
+        Spacer(Modifier.height(6.dp))
+        val bar = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
         if (progress == null) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 4.dp))
+            LinearProgressIndicator(bar)
         } else {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp))
+            LinearProgressIndicator(progress = { progress }, modifier = bar)
         }
     }
 }
@@ -584,6 +622,15 @@ private fun TgAlbumDetail(album: TgAlbum, onClose: () -> Unit, onPlay: (Int) -> 
         }
         items(album.tracks.size, key = { album.tracks[it].id }) { i ->
             val t = album.tracks[i]
+            val disc = maxOf(t.discNo, 1)
+            val multiDisc = album.tracks.map { maxOf(it.discNo, 1) }.distinct().size > 1
+            if (multiDisc && (i == 0 || disc != maxOf(album.tracks[i - 1].discNo, 1))) {
+                Text(
+                    "Disc $disc",
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().clickable { onPlay(i) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -39,6 +39,7 @@ jobs:
       - name: Build FOSS debug APK
         env:
           METROLIST_APP_NAME: Gramtone
+          METROLIST_APPLICATION_ID: com.gramtone.music
         run: ./gradlew --console=plain :app:assembleFossDebug -x lint --warning-mode summary
 
       - name: Upload APK

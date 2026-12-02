@@ -33,6 +33,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +63,7 @@ import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.HistorySource
+import com.metrolist.music.telegram.TelegramUri
 import com.metrolist.music.constants.InnerTubeCookieKey
 import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.toMediaItem
@@ -153,12 +155,28 @@ fun HistoryScreen(
             is DateAgo.Other -> dateAgo.date.format(DateTimeFormatter.ofPattern("yyyy/MM"))
         }
 
+    val histSource by viewModel.historySource.collectAsState()
+    val sourceEvents =
+        remember(events, histSource) {
+            when (histSource) {
+                HistorySource.VAULT ->
+                    events
+                        .mapValues { (_, list) -> list.filter { TelegramUri.isTelegramId(it.song.song.id) } }
+                        .filterValues { it.isNotEmpty() }
+                HistorySource.LOCAL ->
+                    events
+                        .mapValues { (_, list) -> list.filter { !TelegramUri.isTelegramId(it.song.song.id) } }
+                        .filterValues { it.isNotEmpty() }
+                else -> events
+            }
+        }
+
     val filteredEvents =
-        remember(events, query) {
+        remember(sourceEvents, query) {
             if (query.text.isEmpty()) {
-                events
+                sourceEvents
             } else {
-                events
+                sourceEvents
                     .mapValues { (_, songs) ->
                         songs.filter { event ->
                             event.song.song.title
@@ -225,14 +243,10 @@ fun HistoryScreen(
             item(key = "chips_row") {
                 ChipsRow(
                     chips =
-                        if (isLoggedIn) {
-                            listOf(
-                                HistorySource.LOCAL to stringResource(R.string.local_history),
-                                HistorySource.REMOTE to stringResource(R.string.remote_history),
-                            )
-                        } else {
-                            listOf(HistorySource.LOCAL to stringResource(R.string.local_history))
-                        },
+                        listOf(
+                            HistorySource.VAULT to "Vault",
+                            (if (isLoggedIn) HistorySource.REMOTE else HistorySource.LOCAL) to "Service",
+                        ),
                     currentValue = historySource,
                     onValueUpdate = {
                         viewModel.historySource.value = it

@@ -67,6 +67,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.random.Random
 
+/** Lets the Vault Home ask the Vault tab to open an artist. */
+object VaultNav {
+    val openArtist = MutableStateFlow<String?>(null)
+}
+
 /** Which side the Home tab shows. Gramtone Vault is the main one every time the app opens. */
 object HomeSource {
     private val _vault = MutableStateFlow(true)
@@ -257,26 +262,33 @@ private fun CountryDialog(onPick: (TgCountry) -> Unit, onDismiss: () -> Unit) {
                     onValueChange = { query = it },
                     placeholder = { Text("Search") },
                     singleLine = true,
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(Modifier.height(320.dp)) {
                     items(list, key = { it.iso }) { c ->
                         Row(
-                            Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 10.dp),
+                            Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(c.flag, style = MaterialTheme.typography.titleMedium)
+                            Text(c.flag, style = MaterialTheme.typography.bodyLarge)
                             Spacer(Modifier.width(12.dp))
-                            Text(c.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(c.dial, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(c.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            Text(c.dial, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
             }
         },
         confirmButton = {},
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(30.dp),
+            ) { Text("Cancel", style = MaterialTheme.typography.labelMedium) }
+        },
     )
 }
 
@@ -314,7 +326,16 @@ fun VaultHomeScreen(navController: NavController) {
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
 
     if (!connected) {
-        VaultConnectCard(onStart = { navController.navigate(Screens.Vault.route) { launchSingleTop = true } })
+        VaultConnectCard(
+            onStart = {
+                // same navigation the bottom bar uses, so the Home tab keeps working afterwards
+                navController.navigate(Screens.Vault.route) {
+                    popUpTo(navController.graph.startDestinationId) { saveState = true }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            },
+        )
         return
     }
 
@@ -360,14 +381,20 @@ fun VaultHomeScreen(navController: NavController) {
                                 pair.forEachIndexed { colIdx, t ->
                                     Row(
                                         Modifier.weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .height(56.dp)
+                                            .clip(RoundedCornerShape(6.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant)
                                             .clickable { play(newest, rowIdx * 2 + colIdx, "Gramtone Vault") },
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        TgCover(t.coverPath, 48.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(t.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(end = 8.dp))
+                                        TgCover(t.coverPath, 56.dp)
+                                        Text(
+                                            t.title,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                                        )
                                     }
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -403,7 +430,17 @@ fun VaultHomeScreen(navController: NavController) {
                     item {
                         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(artistsMix, key = { it.name }) { a ->
-                                Column(Modifier.width(96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Column(
+                                    Modifier.width(96.dp).clickable {
+                                        VaultNav.openArtist.value = a.name
+                                        navController.navigate(Screens.Vault.route) {
+                                            popUpTo(navController.graph.startDestinationId) { saveState = true }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
                                     TgArtistAvatar(a.name, a.coverPath, 96.dp)
                                     Spacer(Modifier.height(6.dp))
                                     Text(a.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)

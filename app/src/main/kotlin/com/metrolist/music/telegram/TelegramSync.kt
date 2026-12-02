@@ -105,6 +105,7 @@ object TelegramSync {
         var firstOffset = if (newestId != 0L) -1 else 0
         var found = 0
         var emptyPages = 0
+        val seen = HashSet<String>()
         while (true) {
             currentCoroutineContext().ensureActive()
             val msgs = TelegramClient.call(TdApi.GetChatHistory(chatId, from, firstOffset, 100, false)).messages
@@ -118,6 +119,7 @@ object TelegramSync {
                 val i = info(m) ?: continue
                 found++
                 val id = TelegramUri.songId(chatId, m.id)
+                seen.add(id)
                 if (id in known) continue
                 val baseName = i.fileName.substringBeforeLast('.').ifBlank { "Track ${m.id}" }
                 batch.add(
@@ -144,6 +146,10 @@ object TelegramSync {
             _state.value = State.Scanning(found)
             TelegramCatalog.refresh()
         }
+        // A finished scan has seen every song that still exists, so drop the ones deleted from Telegram.
+        // Safety: if far fewer songs came back than we know about, Telegram probably did not load the whole
+        // history this time, so keep everything.
+        if (seen.isNotEmpty() && seen.size >= known.size / 2) TelegramCatalog.removeMissing(chatId, seen)
     }
 
     private class NameInfo(val track: Int, val artist: String, val title: String)
@@ -184,7 +190,7 @@ object TelegramSync {
      */
     private suspend fun enrich(context: Context) {
         coroutineScope {
-            val todo = TelegramCatalog.unindexed()
+            val todo = TelegramCatalog.unindexed().sortedByDescending { it.messageId } // newest uploads first
             if (todo.isEmpty()) return@coroutineScope
             val coverDir = TelegramCatalog.coverDir(context)
             val total = todo.size
@@ -215,6 +221,7 @@ object TelegramSync {
                 val workers = List(WORKERS) {
                     launch {
                         for (item in queue) {
+                            TelegramPlayback.waitWhileStarting()
                             val updated = enrichOne(item.first, item.second, coverDir)
                             val flushNow = synchronized(pending) {
                                 pending.add(updated)

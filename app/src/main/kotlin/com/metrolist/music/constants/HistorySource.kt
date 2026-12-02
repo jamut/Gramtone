@@ -6,5 +6,6 @@
 package com.metrolist.music.constants
 
 enum class HistorySource {
+    VAULT,
     LOCAL, REMOTE
 }

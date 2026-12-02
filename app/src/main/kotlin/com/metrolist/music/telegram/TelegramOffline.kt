@@ -21,6 +21,24 @@ internal fun telegramFileOf(msg: TdApi.Message): TdApi.File? =
         else -> null
     }
 
+/** Lets a song that is starting go first: scanning pauses for a few seconds so they do not fight for the connection. */
+object TelegramPlayback {
+    @Volatile
+    private var until = 0L
+
+    fun markStarting() {
+        until = System.currentTimeMillis() + 6000
+    }
+
+    fun waitWhileStarting() {
+        var waited = 0
+        while (System.currentTimeMillis() < until && waited < 6000) {
+            Thread.sleep(100)
+            waited += 100
+        }
+    }
+}
+
 /** File ids that are playing right now, so background cleanup never deletes them mid-song. */
 object TelegramActiveFiles {
     val ids: MutableSet<Int> = ConcurrentHashMap.newKeySet()
