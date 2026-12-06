@@ -6,6 +6,9 @@
 package com.metrolist.music.telegram
 
 import android.content.Context
+import android.widget.Toast
+import android.os.Looper
+import android.os.Handler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.drinkless.tdlib.Client
@@ -19,6 +22,11 @@ object TelegramClient {
 
     private val _auth = MutableStateFlow(AuthState.NOT_STARTED)
     val auth: StateFlow<AuthState> = _auth
+
+    private val _connection = MutableStateFlow("connecting")
+
+    /** "ready", "updating" (Telegram is catching up), "waiting" (no network) or "connecting". */
+    val connection: StateFlow<String> = _connection
 
     private var client: Client? = null
     private var apiId = 0
@@ -47,12 +55,41 @@ object TelegramClient {
     fun awaitReady(timeoutSec: Long = 20) {
         val deadline = System.currentTimeMillis() + timeoutSec * 1000
         while (_auth.value != AuthState.READY) {
-            if (System.currentTimeMillis() > deadline) error("Telegram not logged in")
+            if (System.currentTimeMillis() > deadline) error("Gramtone Vault is not connected")
             Thread.sleep(100)
         }
     }
 
+    /** Waits until Telegram has finished catching up after a (re)connect, or until [timeoutSec] passes. */
+    fun awaitSettled(timeoutSec: Long = 15) {
+        val deadline = System.currentTimeMillis() + timeoutSec * 1000
+        while (_connection.value != "ready" && System.currentTimeMillis() < deadline) Thread.sleep(200)
+    }
+
+    /** Short message on screen (used for things the owner needs to see, like removed songs or slow starts). */
+    fun toast(message: String) {
+        if (!::appContext.isInitialized) return
+        Handler(Looper.getMainLooper()).post { Toast.makeText(appContext, message, Toast.LENGTH_LONG).show() }
+    }
+
     private fun onUpdate(update: TdApi.Object) {
+        if (update is TdApi.UpdateConnectionState) {
+            _connection.value = when (update.state) {
+                is TdApi.ConnectionStateReady -> "ready"
+                is TdApi.ConnectionStateUpdating -> "updating"
+                is TdApi.ConnectionStateWaitingForNetwork -> "waiting"
+                else -> "connecting"
+            }
+        }
+        // A song deleted from the channel: remove it from the Vault right away (messages evicted from Telegram's
+        // own cache are not deletions, so those are ignored).
+        if (update is TdApi.UpdateDeleteMessages && update.isPermanent && !update.fromCache) {
+            runCatching {
+                TelegramCatalog.init(appContext)
+                val removed = TelegramCatalog.removeMessages(update.chatId, update.messageIds)
+                if (removed > 0) toast("Removed $removed song${if (removed == 1) "" else "s"} deleted from the channel")
+            }
+        }
         if (update is TdApi.UpdateAuthorizationState) {
             when (update.authorizationState) {
                 is TdApi.AuthorizationStateWaitTdlibParameters -> {
@@ -93,13 +130,13 @@ object TelegramClient {
     /** Blocking request. Never call on the main thread. */
     @Suppress("UNCHECKED_CAST")
     fun <T : TdApi.Object> call(fn: TdApi.Function<T>, timeoutSec: Long = 60): T {
-        val c = client ?: error("Telegram client not started")
+        val c = client ?: error("Gramtone Vault has not started")
         var result: TdApi.Object? = null
         val latch = CountDownLatch(1)
         c.send(fn) { result = it; latch.countDown() }
-        if (!latch.await(timeoutSec, TimeUnit.SECONDS)) error("Telegram request timed out")
+        if (!latch.await(timeoutSec, TimeUnit.SECONDS)) error("Gramtone Vault request timed out")
         val r = result
-        if (r is TdApi.Error) error("Telegram error ${r.code}: ${r.message}")
+        if (r is TdApi.Error) error("Gramtone Vault error ${r.code}: ${r.message}")
         return r as T
     }
 

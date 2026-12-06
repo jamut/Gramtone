@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.drinkless.tdlib.TdApi
 import java.util.concurrent.ConcurrentHashMap
@@ -28,6 +29,44 @@ object TelegramPlayback {
 
     fun markStarting() {
         until = System.currentTimeMillis() + 6000
+    }
+
+    @Volatile
+    private var lastRead = 0L
+
+    /** The player calls this while it reads a Vault song. */
+    fun markReading() {
+        lastRead = System.currentTimeMillis()
+    }
+
+    /** Background work calls this before each item: it waits while a song starts and slows down while one plays. */
+    fun pace() {
+        waitWhileStarting()
+        if (System.currentTimeMillis() - lastRead < 15_000) Thread.sleep(1500)
+    }
+
+    /** True when an error means the song's message no longer exists in the channel. */
+    fun looksDeleted(error: Throwable?): Boolean {
+        var t = error
+        var depth = 0
+        while (t != null && depth < 6) {
+            val m = t.message ?: ""
+            if (m.contains("error 404") || m.contains("Message not found", ignoreCase = true) || m.contains("MESSAGE_ID_INVALID")) return true
+            t = t.cause
+            depth++
+        }
+        return false
+    }
+
+    /** Logs how long a song took to start, and shows a short message when it was slow so the owner can report it. */
+    fun report(songKey: String, resolveMs: Long, flacMs: Long, firstDataMs: Long, totalMs: Long) {
+        val st = TelegramSync.state.value
+        val scanning = st is TelegramSync.State.Scanning || st is TelegramSync.State.Indexing
+        val link = TelegramClient.connection.value
+        android.util.Log.i("GramtonePlay", "start $songKey total=${totalMs}ms resolve=${resolveMs}ms flacPatch=${flacMs}ms firstData=${firstDataMs}ms scanning=$scanning connection=$link")
+        if (totalMs >= 2500) {
+            TelegramClient.toast("Slow start ${totalMs / 100 / 10.0} s: resolve $resolveMs ms, flac $flacMs ms, data $firstDataMs ms, scan ${if (scanning) "on" else "off"}, $link")
+        }
     }
 
     fun waitWhileStarting() {
@@ -60,6 +99,7 @@ object TelegramPrefetcher {
             .filter { TelegramUri.isTelegramId(it) }
         if (ids.isEmpty()) return
         scope.launch {
+            delay(4000) // let the song that is starting get the connection first
             ids.forEachIndexed { n, id ->
                 if (!runCatching { isDownloaded(id) }.getOrDefault(false)) prefetch(id, if (n == 0) 20 else 10)
             }

@@ -50,9 +50,16 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
     private var songId = ""
     private var maybeFlac = false
     private var flacPatch: TelegramFlacFix.Patch? = null
+    private var t0 = 0L // start timing, to find out where a slow start spends its time
+    private var resolveMs = 0L
+    private var flacMs = 0L
+    private var openedMs = 0L
+    private var reported = false
 
     override fun open(dataSpec: DataSpec): Long {
         TelegramPlayback.markStarting()
+        t0 = System.nanoTime()
+        reported = false
         currentUri = dataSpec.uri
         transferInitializing(dataSpec)
         try {
@@ -73,10 +80,12 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
             fileId = file.id
             // size can be 0 on some files; expectedSize is Telegram's own figure
             fileSize = maxOf(file.size, file.expectedSize)
-            if (fileSize <= 0L) throw IOException("Telegram did not report a file size")
+            if (fileSize <= 0L) throw IOException("Gramtone Vault did not report a file size")
             TelegramActiveFiles.ids.add(fileId)
+            resolveMs = (System.nanoTime() - t0) / 1_000_000
         } catch (e: Exception) {
-            throw IOException("Telegram resolve failed (${e.javaClass.simpleName}): ${e.message}", e)
+            if (songId.isNotEmpty() && TelegramPlayback.looksDeleted(e)) TelegramCatalog.removeTrack(songId) // deleted from the channel
+            throw IOException("Gramtone Vault could not open the song (${e.javaClass.simpleName}): ${e.message}", e)
         }
         position = dataSpec.position
         bytesRemaining =
@@ -89,6 +98,7 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
 
         // Some FLACs have a blank length in their header, which makes the player lose the song length
         // and refuse to seek. Work out the real length and let the player see it (the file is not changed).
+        val flac0 = System.nanoTime()
         flacPatch = if (!maybeFlac) null else try {
             if (dataSpec.position == 0L) TelegramFlacFix.patchFor(songKey, fileSize) { p, l -> readRaw(p, l) }
             else TelegramFlacFix.cached(songKey)
@@ -96,6 +106,8 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
             null
         }
         flacPatch?.let { TelegramCatalog.setDurationIfMissing(songId, it.durationSec) }
+        flacMs = (System.nanoTime() - flac0) / 1_000_000
+        openedMs = (System.nanoTime() - t0) / 1_000_000
 
         opened = true
         transferStarted(dataSpec)
@@ -105,6 +117,7 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        TelegramPlayback.markReading()
         val want = minOf(length.toLong(), bytesRemaining).toInt()
         if (position < bufStart || position >= bufStart + buf.size) fill(position, want)
         val inBuf = (position - bufStart).toInt()
@@ -141,9 +154,14 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
                 val avail = ensureDownloaded(pos, want)
                 val count = minOf(avail, FILL, fileSize - pos).toInt()
                 val data = TelegramClient.call(TdApi.ReadFilePart(fileId, pos, count.toLong()), 60).data
-                if (data.isEmpty()) throw IOException("Telegram returned 0 bytes")
+                if (data.isEmpty()) throw IOException("Gramtone Vault returned 0 bytes")
                 buf = data
                 bufStart = pos
+                if (!reported) {
+                    reported = true
+                    val total = (System.nanoTime() - t0) / 1_000_000
+                    TelegramPlayback.report(songKey, resolveMs, flacMs, total - openedMs, total)
+                }
                 return
             } catch (e: Exception) {
                 lastError = e
@@ -151,7 +169,8 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
                 availEnd = 0 // forget what we thought was downloaded, then try again
             }
         }
-        throw IOException("Telegram read failed at byte $pos (${lastError?.javaClass?.simpleName}): ${lastError?.message}", lastError)
+        if (songId.isNotEmpty() && TelegramPlayback.looksDeleted(lastError)) TelegramCatalog.removeTrack(songId) // deleted from the channel
+        throw IOException("Gramtone Vault read failed at byte $pos (${lastError?.javaClass?.simpleName}): ${lastError?.message}", lastError)
     }
 
     /**
@@ -163,7 +182,7 @@ class TelegramDataSource : BaseDataSource(/* isNetwork = */ true) {
         val chunk = maxOf(want.toLong(), if (pos < 1_000_000L) CHUNK else BIG_CHUNK)
         TelegramClient.call(TdApi.DownloadFile(fileId, 32, pos, chunk, true), 180)
         val avail = TelegramClient.call(TdApi.GetFileDownloadedPrefixSize(fileId, pos)).size
-        if (avail <= 0) throw IOException("Telegram has no data at byte $pos")
+        if (avail <= 0) throw IOException("Gramtone Vault has no data at byte $pos")
         availStart = pos
         availEnd = pos + avail
         return avail

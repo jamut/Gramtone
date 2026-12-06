@@ -16,6 +16,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
@@ -99,7 +100,11 @@ object TelegramSync {
         val known = TelegramCatalog.knownIds()
         // Telegram only fetches a channel's newest messages once the chat is opened, so open it first and
         // start from the newest message it reports. Without this, a Sync after a new upload found nothing.
+        // Telegram applies deletions made while the app was closed only after it finishes catching up, and it keeps
+        // old copies of deleted messages until then. Wait for that, then open the chat.
+        TelegramClient.awaitSettled(15)
         runCatching { TelegramClient.call(TdApi.OpenChat(chatId)) }
+        delay(1500)
         val newestId = runCatching { TelegramClient.call(TdApi.GetChat(chatId)).lastMessage?.id ?: 0L }.getOrDefault(0L)
         var from = newestId
         var firstOffset = if (newestId != 0L) -1 else 0
@@ -149,7 +154,10 @@ object TelegramSync {
         // A finished scan has seen every song that still exists, so drop the ones deleted from Telegram.
         // Safety: if far fewer songs came back than we know about, Telegram probably did not load the whole
         // history this time, so keep everything.
-        if (seen.isNotEmpty() && seen.size >= known.size / 2) TelegramCatalog.removeMissing(chatId, seen)
+        if (seen.isNotEmpty() && seen.size >= known.size / 2) {
+            val removed = TelegramCatalog.removeMissing(chatId, seen)
+            if (removed > 0) TelegramClient.toast("Removed $removed song${if (removed == 1) "" else "s"} deleted from the channel")
+        }
     }
 
     private class NameInfo(val track: Int, val artist: String, val title: String)
@@ -221,7 +229,7 @@ object TelegramSync {
                 val workers = List(WORKERS) {
                     launch {
                         for (item in queue) {
-                            TelegramPlayback.waitWhileStarting()
+                            TelegramPlayback.pace()
                             val updated = enrichOne(item.first, item.second, coverDir)
                             val flushNow = synchronized(pending) {
                                 pending.add(updated)

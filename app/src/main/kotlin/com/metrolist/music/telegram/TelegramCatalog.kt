@@ -170,7 +170,7 @@ object TelegramCatalog {
     }
 
     /** Removes the songs of [chatId] that are not in [keep] (they were deleted from Telegram). */
-    fun removeMissing(chatId: Long, keep: Set<String>) {
+    fun removeMissing(chatId: Long, keep: Set<String>): Int {
         val gone = ArrayList<String>()
         db.rawQuery("SELECT id FROM $TABLE WHERE chat_id = ?", arrayOf(chatId.toString())).use { c ->
             while (c.moveToNext()) {
@@ -178,16 +178,29 @@ object TelegramCatalog {
                 if (id !in keep) gone.add(id)
             }
         }
-        if (gone.isEmpty()) return
+        return removeIds(gone)
+    }
+
+    /** Removes the songs for these Telegram messages (they were deleted). Returns how many were in the Vault. */
+    fun removeMessages(chatId: Long, messageIds: LongArray): Int =
+        removeIds(messageIds.map { TelegramUri.songId(chatId, it) })
+
+    /** Removes one song, for example when Telegram says its message no longer exists. */
+    fun removeTrack(songId: String): Int = removeIds(listOf(songId))
+
+    private fun removeIds(ids: List<String>): Int {
+        if (ids.isEmpty()) return 0
         val d = db
+        var removed = 0
         d.beginTransaction()
         try {
-            for (id in gone) d.delete(TABLE, "id = ?", arrayOf(id))
+            for (id in ids) removed += d.delete(TABLE, "id = ?", arrayOf(id))
             d.setTransactionSuccessful()
         } finally {
             d.endTransaction()
         }
-        refresh()
+        if (removed > 0) refresh()
+        return removed
     }
 
     /** A song that points at a cover file that never got saved goes back to "no cover". */
