@@ -34,6 +34,36 @@ object TelegramPlayback {
     @Volatile
     private var lastRead = 0L
 
+    /** How many background tag reads are waiting on Telegram right now (shown in the slow-start message). */
+    val bgReads = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** True when an error is a temporary connection problem, so the song should be tried again later. */
+    fun isTransient(error: Throwable?): Boolean {
+        var t = error
+        var depth = 0
+        while (t != null && depth < 6) {
+            val m = t.message ?: ""
+            if (m.contains("timed out", ignoreCase = true) || m.contains("is not connected") || m.contains("has not started")) return true
+            t = t.cause
+            depth++
+        }
+        return false
+    }
+
+    @Volatile
+    private var lastSlowToast = 0L
+
+    /** Logs a slow tag read, and shows a short message at most every two minutes so the owner can report it. */
+    fun reportSlowRead(title: String, ms: Long) {
+        val playing = System.currentTimeMillis() - lastRead < 15_000
+        android.util.Log.i("GramtoneScan", "slow tag read: $title took ${ms / 1000} s, reads waiting=${bgReads.get()}, music playing=$playing")
+        val now = System.currentTimeMillis()
+        if (now - lastSlowToast > 120_000) {
+            lastSlowToast = now
+            TelegramClient.toast("Tag reading slow: ${ms / 1000} s for one song (${bgReads.get()} reads waiting, music ${if (playing) "playing" else "not playing"})")
+        }
+    }
+
     /** The player calls this while it reads a Vault song. */
     fun markReading() {
         lastRead = System.currentTimeMillis()
@@ -63,9 +93,9 @@ object TelegramPlayback {
         val st = TelegramSync.state.value
         val scanning = st is TelegramSync.State.Scanning || st is TelegramSync.State.Indexing
         val link = TelegramClient.connection.value
-        android.util.Log.i("GramtonePlay", "start $songKey total=${totalMs}ms resolve=${resolveMs}ms flacPatch=${flacMs}ms firstData=${firstDataMs}ms scanning=$scanning connection=$link")
+        android.util.Log.i("GramtonePlay", "start $songKey total=${totalMs}ms resolve=${resolveMs}ms flacPatch=${flacMs}ms firstData=${firstDataMs}ms scanning=$scanning bgReads=${bgReads.get()} connection=$link")
         if (totalMs >= 2500) {
-            TelegramClient.toast("Slow start ${totalMs / 100 / 10.0} s: resolve $resolveMs ms, flac $flacMs ms, data $firstDataMs ms, scan ${if (scanning) "on" else "off"}, $link")
+            TelegramClient.toast("Slow start ${totalMs / 100 / 10.0} s: resolve $resolveMs ms, flac $flacMs ms, data $firstDataMs ms, scan ${if (scanning) "on" else "off"}, bg reads ${bgReads.get()}, $link")
         }
     }
 
@@ -88,6 +118,7 @@ object TelegramPrefetcher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fileIds = ConcurrentHashMap<String, Int>()
     private const val AHEAD = 2
+    private const val PREFETCH_BYTES = 6L * 1024 * 1024 // enough to start the next song at once; the rest streams as it plays
 
     /** Call when the player moves to a new song. [isDownloaded] tells which songs are already saved offline. */
     fun onTransition(player: Player, isDownloaded: (String) -> Boolean) {
@@ -116,7 +147,7 @@ object TelegramPrefetcher {
             val fileId = fileIds.getOrPut(id) {
                 telegramFileOf(TelegramClient.call(TdApi.GetMessage(chatId, messageId)))!!.id
             }
-            TelegramClient.call(TdApi.DownloadFile(fileId, priority, 0, 0, false))
+            TelegramClient.call(TdApi.DownloadFile(fileId, priority, 0, PREFETCH_BYTES, false))
         } catch (e: Exception) {
             // prefetch is best effort
         }

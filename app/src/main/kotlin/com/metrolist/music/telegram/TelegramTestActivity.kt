@@ -92,7 +92,7 @@ class TelegramTestActivity : ComponentActivity() {
         var status by remember { mutableStateOf("") }
 
         Column(Modifier.padding(16.dp)) {
-            Text("Telegram PoC - $auth  $status")
+            Text("Gramtone Vault test - $auth  $status")
             when (auth) {
                 TelegramClient.AuthState.NOT_STARTED, TelegramClient.AuthState.ERROR -> {
                     OutlinedTextField(apiId, { apiId = it }, label = { Text("api_id (my.telegram.org)") })

@@ -27,7 +27,17 @@ class TelegramFileReader(private val fileId: Int, val fileSize: Long) : MediaDat
         if (position >= fileSize) return -1
         val want = minOf(size.toLong(), fileSize - position).toInt()
         if (!(path != null && position >= availStart && position < availEnd)) {
-            val f = TelegramClient.call(TdApi.DownloadFile(fileId, 1, position, maxOf(want.toLong(), CHUNK), true), 120) // priority 1: never slow down playback
+            TelegramPlayback.waitWhileStarting() // a song that is starting goes first
+            TelegramPlayback.bgReads.incrementAndGet()
+            val f = try {
+                // priority 1: never slow down playback; give up after 30 s so one stuck song cannot hold a reader for minutes
+                TelegramClient.call(TdApi.DownloadFile(fileId, 1, position, maxOf(want.toLong(), CHUNK), true), 30)
+            } catch (e: Exception) {
+                if (TelegramPlayback.isTransient(e)) runCatching { TelegramClient.call(TdApi.CancelDownloadFile(fileId, false), 5) }
+                throw e
+            } finally {
+                TelegramPlayback.bgReads.decrementAndGet()
+            }
             val local = f.local
             if (path != local.path) {
                 raf?.close()

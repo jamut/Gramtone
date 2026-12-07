@@ -111,6 +111,7 @@ object TelegramSync {
         var found = 0
         var emptyPages = 0
         val seen = HashSet<String>()
+        val scanStart = System.nanoTime()
         while (true) {
             currentCoroutineContext().ensureActive()
             val msgs = TelegramClient.call(TdApi.GetChatHistory(chatId, from, firstOffset, 100, false)).messages
@@ -154,6 +155,7 @@ object TelegramSync {
         // A finished scan has seen every song that still exists, so drop the ones deleted from Telegram.
         // Safety: if far fewer songs came back than we know about, Telegram probably did not load the whole
         // history this time, so keep everything.
+        android.util.Log.i("GramtoneScan", "scan finished: ${seen.size} audio messages (${found} new) in ${(System.nanoTime() - scanStart) / 1_000_000} ms")
         if (seen.isNotEmpty() && seen.size >= known.size / 2) {
             val removed = TelegramCatalog.removeMissing(chatId, seen)
             if (removed > 0) TelegramClient.toast("Removed $removed song${if (removed == 1) "" else "s"} deleted from the channel")
@@ -203,6 +205,8 @@ object TelegramSync {
             val coverDir = TelegramCatalog.coverDir(context)
             val total = todo.size
             val done = AtomicInteger(0)
+            val slowReads = AtomicInteger(0)
+            val indexStart = System.currentTimeMillis()
             val lastRefresh = AtomicLong(System.currentTimeMillis())
             val pending = ArrayList<TgTrack>()
             coverClaims.clear()
@@ -230,7 +234,13 @@ object TelegramSync {
                     launch {
                         for (item in queue) {
                             TelegramPlayback.pace()
+                            val readStart = System.nanoTime()
                             val updated = enrichOne(item.first, item.second, coverDir)
+                            val tookMs = (System.nanoTime() - readStart) / 1_000_000
+                            if (tookMs >= 20_000) {
+                                slowReads.incrementAndGet()
+                                TelegramPlayback.reportSlowRead(updated.title, tookMs)
+                            }
                             val flushNow = synchronized(pending) {
                                 pending.add(updated)
                                 pending.size >= 40
@@ -251,6 +261,11 @@ object TelegramSync {
                 producer.join()
             } finally {
                 flush() // keep what was read even when stopped
+                val secs = (System.currentTimeMillis() - indexStart) / 1000
+                android.util.Log.i("GramtoneScan", "tag reading: ${done.get()}/$total in $secs s, slow reads=${slowReads.get()}")
+                if (done.get() == total && secs >= 60) {
+                    TelegramClient.toast("Tag reading finished: $total songs in ${secs / 60} min ${secs % 60} s (${slowReads.get()} slow)")
+                }
                 TelegramCatalog.dropMissingCovers()
             }
         }
@@ -335,7 +350,9 @@ object TelegramSync {
                 )
             }
         } catch (e: Exception) {
-            // keep the basic info from Telegram; don't retry forever
+            // A connection problem is temporary: leave the song unread so the next Sync tries again.
+            // Anything else (a file that cannot be read) keeps the basic info and is not retried forever.
+            if (TelegramPlayback.isTransient(e)) updated = t
         }
         // don't let tag-reading fill the phone, but never delete a file that is playing right now
         if (fileId != 0 && fileId !in TelegramActiveFiles.ids) TelegramClient.deleteLocalFile(fileId)
